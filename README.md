@@ -46,6 +46,7 @@ python start.py
 | Watermarker under `inference_mode`, `TTS_WATERMARK` | `engine.py` | Stops ~3 MiB/clip memory growth |
 | One generation at a time | `engine.py` | Concurrent requests can't swap each other's voice |
 | `stream: true` on `/tts` | `server.py`, `models.py` | WAV audio arrives chunk by chunk |
+| Turbo graph decode, `TTS_T3_GRAPH` / `TTS_SLIM` | `t3_fast.py` | Opt-in; checked at load, falls back to stock |
 | End-to-end benchmark | `benchmarks/server_bench.py` | Same lines, same seed, RTF per variant |
 
 ### Performance switches (environment variables)
@@ -54,6 +55,8 @@ python start.py
 |---|---|---|
 | `TTS_VOICE_CACHE_SIZE` | `16` | Voices whose conditionals are kept (keyed by file, mtime and exaggeration). `0` disables the cache. |
 | `TTS_WATERMARK` | `on` | `off` skips Resemble's Perth watermark. |
+| `TTS_T3_GRAPH` | `off` | `on` replays Turbo's token step as a GPU graph (HIP graph on ROCm). It is checked against the stock forward before and after capture; if either check fails, the server logs it and uses the stock loop. `/api/model-info` → `fast_path` shows what happened. Untested on Windows ROCm so far. A seed won't reproduce the stock loop's audio. |
+| `TTS_SLIM` | `off` | `on` frees ~1.5 GiB of VRAM Turbo never uses (causal-mask buffers, text head; the speech tokenizer waits in RAM until a new voice is prepared). |
 
 Measure before and after with `python benchmarks/server_bench.py --label <name> --json results.jsonl --out takes/<name>`, restarting the server with each switch set.
 

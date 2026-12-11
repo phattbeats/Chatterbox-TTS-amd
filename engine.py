@@ -120,6 +120,14 @@ def _env_on(name: str, default: str) -> bool:
 # TTS_WATERMARK=off skips Resemble's Perth watermark. On by default, as upstream.
 WATERMARK: bool = _env_on("TTS_WATERMARK", "on")
 
+# --- Turbo fast path (t3_fast.py says what each does) ---
+# Both off by default. Turbo on a GPU only (CUDA or ROCm; a ROCm build reports "cuda").
+#   TTS_T3_GRAPH=on  graph-replayed token loop, checked at load, falling back to the stock loop
+#   TTS_SLIM=on      drop the ~1.5 GiB of VRAM Turbo's generation never uses
+T3_GRAPH: bool = _env_on("TTS_T3_GRAPH", "off")
+SLIM: bool = _env_on("TTS_SLIM", "off")
+fast_path_status: dict = {"t3_graph": "off", "slim": "off"}
+
 # The model holds per-voice state (model.conds), and later the graph decoder holds
 # preallocated buffers, so two generations must never run at once. /tts streaming
 # runs synthesis on executor threads while the non-streaming paths run it on the
@@ -315,9 +323,49 @@ def get_model_info() -> dict:
         "supported_languages": (
             SUPPORTED_LANGUAGES if loaded_model_type == "multilingual" else {"en": "English"}
         ),
+        "fast_path": dict(fast_path_status),
         "watermark": WATERMARK,
         "voice_cache_entries": len(_conds_cache),
     }
+
+
+def _apply_turbo_fast_path(model, model_type: str, device: str) -> None:
+    """TTS_SLIM and TTS_T3_GRAPH for Turbo on a GPU. A step that fails is logged and skipped,
+    so the model still serves through the stock path."""
+    fast_path_status["t3_graph"] = "off"
+    fast_path_status["slim"] = "off"
+    if not (T3_GRAPH or SLIM):
+        return
+    if model_type != "turbo" or device != "cuda" or not torch.cuda.is_available():
+        logger.info("Turbo fast path: not Turbo on a GPU, so TTS_T3_GRAPH and TTS_SLIM are ignored.")
+        fast_path_status["t3_graph"] = fast_path_status["slim"] = "ignored (not Turbo on GPU)"
+        return
+    import t3_fast
+
+    if SLIM:
+        try:
+            freed = t3_fast.slim(model)
+            fast_path_status["slim"] = f"on ({freed / 2**30:.2f} GiB freed)"
+            logger.info(f"TTS_SLIM: freed {freed / 2**30:.2f} GiB of VRAM the generation never uses.")
+        except Exception as e:
+            fast_path_status["slim"] = f"failed: {e}"
+            logger.exception("TTS_SLIM failed; continuing without it.")
+    if T3_GRAPH:
+        try:
+            eager, replay = t3_fast.install_graph(model)
+            fast_path_status["t3_graph"] = f"on (eager diff {eager:.5f}, replay diff {replay:.5f})"
+            logger.info(
+                f"TTS_T3_GRAPH: graph token loop installed (worst logit difference: "
+                f"eager {eager:.5f}, replayed graph {replay:.5f})."
+            )
+        except Exception as e:
+            fast_path_status["t3_graph"] = f"fell back to stock loop: {e}"
+            logger.exception("TTS_T3_GRAPH: the graph loop failed its check; using the stock loop.")
+    torch.cuda.empty_cache()
+    logger.info(
+        f"Turbo VRAM after load: {torch.cuda.memory_allocated() / 2**30:.2f} GiB allocated, "
+        f"{torch.cuda.memory_reserved() / 2**30:.2f} GiB reserved."
+    )
 
 
 def load_model() -> bool:
@@ -421,6 +469,8 @@ def _load_model_locked() -> bool:
 
             # Load the model using from_pretrained - handles HuggingFace downloads automatically
             chatterbox_model = model_class.from_pretrained(device=model_device)
+
+            _apply_turbo_fast_path(chatterbox_model, model_type, model_device)
 
             # Store model metadata
             loaded_model_type = model_type
