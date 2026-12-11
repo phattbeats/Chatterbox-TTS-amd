@@ -42,6 +42,20 @@ python start.py
 | soundfile fallback for torchaudio.save | `utils.py` | Fixes audio export on torchaudio 2.9+ |
 | `--rocm-windows` flag | `start.py` | Pre-flight GPU check + experimental banner |
 | Pre-built ROCm wheel index | `requirements-rocm-windows.txt` | 7 pre-built wheels for Windows AMD |
+| Voice-conditioning cache | `engine.py` | Each voice is encoded once, not once per chunk |
+| Watermarker under `inference_mode`, `TTS_WATERMARK` | `engine.py` | Stops ~3 MiB/clip memory growth |
+| One generation at a time | `engine.py` | Concurrent requests can't swap each other's voice |
+| `stream: true` on `/tts` | `server.py`, `models.py` | WAV audio arrives chunk by chunk |
+| End-to-end benchmark | `benchmarks/server_bench.py` | Same lines, same seed, RTF per variant |
+
+### Performance switches (environment variables)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `TTS_VOICE_CACHE_SIZE` | `16` | Voices whose conditionals are kept (keyed by file, mtime and exaggeration). `0` disables the cache. |
+| `TTS_WATERMARK` | `on` | `off` skips Resemble's Perth watermark. |
+
+Measure before and after with `python benchmarks/server_bench.py --label <name> --json results.jsonl --out takes/<name>`, restarting the server with each switch set.
 
 ---
 
